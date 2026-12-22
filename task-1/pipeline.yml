@@ -1,0 +1,78 @@
+# UNTESTED design. Test commands are pseudocode.
+name: release
+on:
+  push:
+    branches: [main]
+permissions:
+  id-token: write
+  contents: read
+concurrency: release
+env:
+  AWS_REGION: ap-south-1
+  REPO: placement-api
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: echo "PSEUDOCODE - run unit and integration tests"
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+      - id: push
+        run: |
+          IMAGE=${{ steps.ecr.outputs.registry }}/$REPO:$GITHUB_SHA
+          docker build -t $IMAGE .
+          docker push $IMAGE
+          DIGEST=$(aws ecr describe-images --repository-name $REPO \
+            --image-ids imageTag=$GITHUB_SHA \
+            --query 'imageDetails[0].imageDigest' --output text)
+          echo "digest=$DIGEST" >> $GITHUB_OUTPUT
+
+  staging:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+      - run: bash task-1/deploy.sh "${{ steps.ecr.outputs.registry }}/$REPO@${{ needs.build.outputs.digest }}"
+        env:
+          CLUSTER: ${{ vars.CLUSTER }}
+          SERVICE: ${{ vars.SERVICE }}
+          APP_URL: ${{ vars.APP_URL }}
+
+  production:
+    needs: [build, staging]
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+      - run: bash task-1/deploy.sh "${{ steps.ecr.outputs.registry }}/$REPO@${{ needs.build.outputs.digest }}"
+        env:
+          CLUSTER: ${{ vars.CLUSTER }}
+          SERVICE: ${{ vars.SERVICE }}
+          APP_URL: ${{ vars.APP_URL }}
